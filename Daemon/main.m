@@ -89,6 +89,7 @@ int main(int argc, char *argv[]) {
 
 		appCatalog.changedHandler = ^{
 			[presence appCatalogChanged];
+			MenzenPostDarwinNotification(CFSTR(MenzenCatalogChangedNotification));
 		};
 
 		[appCatalog start];

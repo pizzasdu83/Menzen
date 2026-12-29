@@ -1,6 +1,7 @@
 #import "MenzenServiceClient.h"
 
 NSNotificationName const MenzenStatusDidChangeNotification = @"MenzenStatusDidChangeNotification";
+NSNotificationName const MenzenCatalogDidChangeNotification = @"MenzenCatalogDidChangeNotification";
 
 static NSTimeInterval const MenzenStatusInterval = 0.5;
 
@@ -13,11 +14,21 @@ static void MenzenForwardStatusChanged(CFNotificationCenterRef center, void *obs
 	});
 }
 
+static void MenzenForwardCatalogChanged(CFNotificationCenterRef center, void *observer, CFNotificationName name, const void *object, CFDictionaryRef userInfo) {
+	static MenzenThrottle throttle;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		MenzenThrottleRun(&throttle, MenzenStatusInterval, ^{
+			[NSNotificationCenter.defaultCenter postNotificationName:MenzenCatalogDidChangeNotification object:nil];
+		});
+	});
+}
+
 static NSXPCConnection *MenzenConnection(void) {
 	static NSXPCConnection *connection;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
 		CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, MenzenForwardStatusChanged, CFSTR(MenzenStatusChangedNotification), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+		CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, MenzenForwardCatalogChanged, CFSTR(MenzenCatalogChangedNotification), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
 	});
 
 	if (!connection) {

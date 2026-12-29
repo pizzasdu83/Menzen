@@ -4,6 +4,7 @@
 #import "../../Shared/MenzenThrottle.h"
 
 FOUNDATION_EXPORT NSNotificationName const MenzenStatusDidChangeNotification;
+FOUNDATION_EXPORT NSNotificationName const MenzenCatalogDidChangeNotification;
 
 FOUNDATION_EXPORT id<MenzenService> MenzenServiceProxy(void (^errorHandler)(void));
 

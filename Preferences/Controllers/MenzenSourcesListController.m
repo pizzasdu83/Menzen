@@ -55,6 +55,11 @@ static NSString *MenzenSourceSummary(NSDictionary *provider, NSSet<NSString *> *
 	return MenzenSupportStateFor(provider, MenzenAppSupportStatus(provider[MenzenProviderBundleIdentifierKey]), hooked) == MenzenSupportStateMayNotWork ? MenzenLocalizedString(@"common.may_not_work", @"May Not Work") : MenzenLocalizedString(@"common.on", @"On");
 }
 
+static void MenzenObserveGames(id observer, SEL selector) {
+	[NSNotificationCenter.defaultCenter addObserver:observer selector:selector name:MenzenCatalogDidChangeNotification object:nil];
+	[NSNotificationCenter.defaultCenter addObserver:observer selector:selector name:UIApplicationWillEnterForegroundNotification object:nil];
+}
+
 @implementation MenzenSourcesListController {
 	NSSet<NSString *> *_hooked;
 	NSArray<NSDictionary *> *_games;
@@ -150,6 +155,11 @@ static NSString *MenzenSourceSummary(NSDictionary *provider, NSSet<NSString *> *
 	[super viewDidLoad];
 	self.table.separatorStyle = UITableViewCellSeparatorStyleNone;
 	self.title = MenzenLocalizedString(@"sources.apps", @"Apps");
+	MenzenObserveGames(self, @selector(loadGames));
+}
+
+- (void)dealloc {
+	[NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -332,8 +342,12 @@ static NSString *MenzenSourceSummary(NSDictionary *provider, NSSet<NSString *> *
 	NSDictionary *_game;
 }
 
+// Kept, as Settings swaps the specifier for the new one when the list behind
+// this page reloads, and loadGame couldn't tell that the page is out of date.
 - (NSDictionary *)game {
-	return _game ?: [self.specifier propertyForKey:@"game"];
+	if (!_game) _game = [self.specifier propertyForKey:@"game"];
+
+	return _game;
 }
 
 - (NSArray *)specifiers {
@@ -386,10 +400,19 @@ static NSString *MenzenSourceSummary(NSDictionary *provider, NSSet<NSString *> *
 	[super viewDidLoad];
 	self.table.separatorStyle = UITableViewCellSeparatorStyleNone;
 	self.title = self.game[MenzenGameNameKey];
+	MenzenObserveGames(self, @selector(loadGame));
+}
+
+- (void)dealloc {
+	[NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
 	[super viewWillAppear:animated];
+	[self loadGame];
+}
+
+- (void)loadGame {
 	NSString *bundleIdentifier = self.game[MenzenGameBundleIdentifierKey];
 	__weak typeof(self) weakSelf = self;
 	[MenzenServiceProxy(nil) gamesWithReply:^(NSArray<NSDictionary *> *games) {

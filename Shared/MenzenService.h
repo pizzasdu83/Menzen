@@ -9,6 +9,8 @@ static uint64_t const MenzenApplicationId = 1564329461036617748ULL;
 // The account's profile, as menzend last saw it.
 #define MenzenDaemonProfileKey CFSTR("profile")
 #define MenzenStatusChangedNotification "moe.waru.menzen.status"
+// The games or their icons changed.
+#define MenzenCatalogChangedNotification "moe.waru.menzen.catalog"
 
 #define MenzenStatusSignedInKey @"signedIn"
 #define MenzenStatusUsernameKey @"username"
