@@ -272,7 +272,25 @@ static BOOL MenzenGameEnabled(NSString *bundleIdentifier) {
 }
 
 - (void)appCatalogChanged {
+	[self updateMediaPictures];
 	[self updateGame];
+}
+
+// Only the pictures: handling the track again would restart its clock and the
+// grace period.
+- (void)updateMediaPictures {
+	MenzenActivity *current = _media ? MenzenActivityForTrack(_lastTrack, [_appCatalog iconURLForApp:_lastTrack.bundleIdentifier]) : nil;
+	if (!current) return;
+
+	MenzenActivity *media = [_media copy];
+	media.largeImageURL = current.largeImageURL;
+	media.largeURL = current.largeURL;
+	media.largeText = current.largeText;
+	media.smallImageURL = current.smallImageURL;
+	media.smallURL = current.smallURL;
+	media.smallText = current.smallText;
+
+	[self showMedia:media];
 }
 
 - (void)updateGame {
