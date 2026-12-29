@@ -2,6 +2,8 @@
 
 static NSString *const MenzenCatalogURL = @"https://raw.githubusercontent.com/waruhachi/Menzen/";
 static NSString *const MenzenCatalogBranch = @"catalog";
+// GitHub's other way to the same files.
+static NSString *const MenzenCatalogAPIURL = @"https://api.github.com/repos/waruhachi/Menzen/contents/";
 static NSString *const MenzenRevisionURL = @"https://api.github.com/repos/waruhachi/Menzen/commits/catalog";
 static NSUInteger const MenzenRevisionLength = 40;
 static NSString *const MenzenGamesFile = @"games.json";
@@ -19,6 +21,7 @@ static NSTimeInterval const MenzenRevisionAge = 10 * 60;
 // GitHub allows 60 of these an hour for each IP address.
 static NSTimeInterval const MenzenWatchInterval = 60;
 static NSUInteger const MenzenWatchChecks = 15;
+static NSInteger const MenzenTooManyRequests = 429;
 static NSTimeInterval const MenzenRequestTimeout = 30;
 static NSTimeInterval const MenzenDownloadTimeout = 5 * 60;
 
@@ -57,6 +60,26 @@ static BOOL MenzenIsOlder(NSDate *date, NSTimeInterval age) {
 // Real time, unlike dispatch_time, which stops while the device sleeps.
 static dispatch_time_t MenzenTimeAfter(NSTimeInterval delay) {
 	return dispatch_walltime(NULL, (int64_t)(delay * NSEC_PER_SEC));
+}
+
+// What the API has as the file's ETag, whichever way the file was downloaded.
+static NSString *MenzenBlobETag(NSString *path) {
+	NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedAlways error:NULL];
+	if (!data) return nil;
+
+	NSString *header = [NSString stringWithFormat:@"blob %lu", (unsigned long)data.length];
+	unsigned char digest[CC_SHA1_DIGEST_LENGTH];
+	CC_SHA1_CTX context;
+	CC_SHA1_Init(&context);
+	CC_SHA1_Update(&context, header.UTF8String, (CC_LONG)strlen(header.UTF8String) + 1);
+	CC_SHA1_Update(&context, data.bytes, (CC_LONG)data.length);
+	CC_SHA1_Final(digest, &context);
+
+	NSMutableString *etag = [NSMutableString stringWithString:@"\""];
+	for (NSUInteger i = 0; i < CC_SHA1_DIGEST_LENGTH; i++) [etag appendFormat:@"%02x", digest[i]];
+	[etag appendString:@"\""];
+
+	return etag;
 }
 
 static NSString *MenzenRevision(NSData *data) {
@@ -339,7 +362,26 @@ static void MenzenApplicationsChanged(CFNotificationCenterRef center, void *obse
 	if ([etag isKindOfClass:NSString.class] && [NSFileManager.defaultManager fileExistsAtPath:MenzenCachePath(file)]) [request setValue:etag forHTTPHeaderField:@"If-None-Match"];
 
 	[self download:file with:request completion:^(NSInteger status, BOOL saved, NSString *newETag) {
+		// GitHub can answer this whenever the file isn't in its cache, which a
+		// new list never is.
+		if (status == MenzenTooManyRequests) {
+			[self downloadFromAPI:file from:revision completion:completion];
+			return;
+		}
+
 		if (saved) [self setETag:newETag forFile:file];
+		completion(saved, saved || status == 304);
+	}];
+}
+
+- (void)downloadFromAPI:(NSString *)file from:(NSString *)revision completion:(void (^)(BOOL saved, BOOL current))completion {
+	NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@%@?ref=%@", MenzenCatalogAPIURL, file, revision]]];
+	[request setValue:@"application/vnd.github.raw+json" forHTTPHeaderField:@"Accept"];
+	[request setValue:MenzenBlobETag(MenzenCachePath(file)) forHTTPHeaderField:@"If-None-Match"];
+
+	[self download:file with:request completion:^(NSInteger status, BOOL saved, NSString *newETag) {
+		// The other server has its own.
+		if (saved) [self setETag:nil forFile:file];
 		completion(saved, saved || status == 304);
 	}];
 }
