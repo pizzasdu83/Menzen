@@ -84,6 +84,8 @@ typedef NS_ENUM(NSInteger, MenzenSignOutResult) {
 - (void)signOutWithReply:(void (^)(MenzenSignOutResult result))reply;
 - (void)checkAppWithBundleIdentifier:(NSString *)bundleIdentifier;
 - (void)gamesWithReply:(void (^)(NSArray<NSDictionary<NSString *, id> *> *games))reply;
+// The user is requesting the game's icon.
+- (void)watchForGame:(NSString *)bundleIdentifier;
 - (void)appIconsWithReply:(void (^)(NSDictionary<NSString *, NSString *> *icons))reply;
 // process is the signing identifier Settings showed for the app.
 - (void)setConnectedApp:(NSString *)identifier process:(NSString *)process allowed:(BOOL)allowed reply:(void (^)(void))reply;

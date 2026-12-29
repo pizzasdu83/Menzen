@@ -68,6 +68,7 @@ int main(int argc, char *argv[]) {
 
 		MenzenForegroundApps *foregroundApps = [[MenzenForegroundApps alloc] initWithHandler:^(NSArray<NSString *> *visible) {
 			appChecker.visibleApps = visible;
+			[appCatalog checkIfUnlisted:visible];
 			[presence handleVisibleApps:visible];
 		}];
 

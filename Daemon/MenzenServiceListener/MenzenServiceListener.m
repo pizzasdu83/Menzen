@@ -202,6 +202,14 @@ static NSString *MenzenSettingsApp(NSXPCConnection *connection) {
 	});
 }
 
+- (void)watchForGame:(NSString *)bundleIdentifier {
+	if (![bundleIdentifier isKindOfClass:NSString.class]) return;
+
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[self.appCatalog watchForApp:bundleIdentifier];
+	});
+}
+
 - (void)appIconsWithReply:(void (^)(NSDictionary<NSString *, NSString *> *))reply {
 	dispatch_async(dispatch_get_main_queue(), ^{
 		reply(self.appCatalog.providerIcons ?: @{});

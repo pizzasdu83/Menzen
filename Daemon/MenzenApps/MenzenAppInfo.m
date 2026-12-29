@@ -83,3 +83,7 @@ BOOL MenzenIsGameApp(NSString *bundleIdentifier) {
 	NSInteger genre = MenzenAppGenre(bundleIdentifier);
 	return genre == MenzenGenreGames || NSLocationInRange(genre, MenzenGameSubgenres);
 }
+
+BOOL MenzenMayBeGameApp(NSString *bundleIdentifier) {
+	return MenzenAppGenre(bundleIdentifier) == 0 || MenzenIsGameApp(bundleIdentifier);
+}

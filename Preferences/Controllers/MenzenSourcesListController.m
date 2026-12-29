@@ -378,6 +378,7 @@ static NSString *MenzenSourceSummary(NSDictionary *provider, NSSet<NSString *> *
 }
 
 - (void)requestIcon:(PSSpecifier *)specifier {
+	[MenzenServiceProxy(nil) watchForGame:self.game[MenzenGameBundleIdentifierKey]];
 	[UIApplication.sharedApplication openURL:MenzenAppRequestURL(self.game[MenzenGameBundleIdentifierKey]) options:@{} completionHandler:nil];
 }
 

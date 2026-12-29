@@ -1,14 +1,26 @@
 #import "MenzenAppCatalog.h"
 
-static NSString *const MenzenCatalogURL = @"https://raw.githubusercontent.com/waruhachi/Menzen/catalog/";
+static NSString *const MenzenCatalogURL = @"https://raw.githubusercontent.com/waruhachi/Menzen/";
+static NSString *const MenzenCatalogBranch = @"catalog";
+static NSString *const MenzenRevisionURL = @"https://api.github.com/repos/waruhachi/Menzen/commits/catalog";
+static NSUInteger const MenzenRevisionLength = 40;
 static NSString *const MenzenGamesFile = @"games.json";
-// The lists change about once a day.
-static NSTimeInterval const MenzenCheckInterval = 6 * 60 * 60;
+static NSTimeInterval const MenzenCheckInterval = 60 * 60;
 static NSTimeInterval const MenzenRetryInterval = 30 * 60;
 // After menzend starts: let the network come up first.
 static NSTimeInterval const MenzenFirstCheckDelay = 20;
 // GitHub caches the file for 5 minutes anyway.
 static NSTimeInterval const MenzenStaleAge = 10 * 60;
+static NSTimeInterval const MenzenFailedAge = 30;
+static NSTimeInterval const MenzenUnlistedAge = 15 * 60;
+// Longer than GitHub's cache: the branch's links may still answer with the
+// list from before a revision, which would undo it.
+static NSTimeInterval const MenzenRevisionAge = 10 * 60;
+// GitHub allows 60 of these an hour for each IP address.
+static NSTimeInterval const MenzenWatchInterval = 60;
+static NSUInteger const MenzenWatchChecks = 15;
+static NSTimeInterval const MenzenRequestTimeout = 30;
+static NSTimeInterval const MenzenDownloadTimeout = 5 * 60;
 
 // Before the catalog had a file per kind of app.
 static CFStringRef const MenzenOldETagKey = CFSTR("gameCatalogETag");
@@ -35,6 +47,25 @@ static NSString *MenzenCachePath(NSString *file) {
 
 static NSString *MenzenETagKey(NSString *file) {
 	return [@"catalogETag." stringByAppendingString:file];
+}
+
+// A date in the future means the clock was set back.
+static BOOL MenzenIsOlder(NSDate *date, NSTimeInterval age) {
+	return !date || fabs(date.timeIntervalSinceNow) > age;
+}
+
+// Real time, unlike dispatch_time, which stops while the device sleeps.
+static dispatch_time_t MenzenTimeAfter(NSTimeInterval delay) {
+	return dispatch_walltime(NULL, (int64_t)(delay * NSEC_PER_SEC));
+}
+
+static NSString *MenzenRevision(NSData *data) {
+	if (data.length != MenzenRevisionLength) return nil;
+
+	NSString *revision = [[NSString alloc] initWithData:data encoding:NSASCIIStringEncoding];
+	NSCharacterSet *others = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet;
+
+	return revision && [revision rangeOfCharacterFromSet:others].location == NSNotFound ? revision : nil;
 }
 
 static NSSet<NSString *> *MenzenInstalledApps(void) {
@@ -95,10 +126,19 @@ static NSDictionary<NSString *, NSDictionary *> *MenzenReadCatalog(NSString *pat
 	NSDictionary<NSString *, NSDictionary *> *_games;
 	NSDictionary<NSString *, NSDictionary *> *_apps;
 	NSSet<NSString *> *_installed;
-	NSURLSession *_session;
 	NSUInteger _checkGeneration;
 	NSUInteger _readGeneration;
 	NSDate *_lastCheck;
+	BOOL _checking;
+	BOOL _failed;
+	// The branch's newest commit, while an app is watched for.
+	NSString *_revision;
+	NSDate *_revisionDate;
+	NSString *_checkedRevision;
+	// How many more checks each app gets.
+	NSMutableDictionary<NSString *, NSNumber *> *_watched;
+	BOOL _watching;
+	NSURLSession *_session;
 }
 
 static void MenzenApplicationsChanged(CFNotificationCenterRef center, void *observer, CFNotificationName name, const void *object, CFDictionaryRef userInfo) {
@@ -113,9 +153,13 @@ static void MenzenApplicationsChanged(CFNotificationCenterRef center, void *obse
 		_games = @{};
 		_apps = @{};
 		_installed = [NSSet set];
+		_watched = [NSMutableDictionary dictionary];
+
 		NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
 		// The ETag decides; a cached answer would hide a newer list.
 		configuration.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+		configuration.timeoutIntervalForRequest = MenzenRequestTimeout;
+		configuration.timeoutIntervalForResource = MenzenDownloadTimeout;
 		_session = [NSURLSession sessionWithConfiguration:configuration];
 	}
 
@@ -150,35 +194,128 @@ static void MenzenApplicationsChanged(CFNotificationCenterRef center, void *obse
 		dispatch_async(dispatch_get_main_queue(), ^{
 			if (generation != self->_readGeneration) return;
 
+			NSMutableSet *added = [installed mutableCopy];
+			[added minusSet:self->_installed];
+
 			self->_installed = installed;
 			self->_games = games;
 			self->_apps = apps;
+			[self->_watched removeObjectsForKeys:apps.allKeys];
+
 			if (self.changedHandler) self.changedHandler();
+			[self checkIfUnlisted:added.allObjects];
 		});
 	});
 }
 
 - (void)scheduleCheckAfter:(NSTimeInterval)delay {
 	NSUInteger generation = ++_checkGeneration;
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+	dispatch_after(MenzenTimeAfter(delay), dispatch_get_main_queue(), ^{
 		if (generation == self->_checkGeneration) [self check];
 	});
 }
 
 - (void)checkIfStale {
-	if (!_lastCheck || -_lastCheck.timeIntervalSinceNow > MenzenStaleAge) [self check];
+	if (MenzenIsOlder(_lastCheck, _failed ? MenzenFailedAge : MenzenStaleAge)) [self check];
+}
+
+- (void)checkIfUnlisted:(NSArray<NSString *> *)bundleIdentifiers {
+	// Without a last check, the first one is about to run.
+	if (!_lastCheck || !MenzenIsOlder(_lastCheck, MenzenUnlistedAge)) return;
+
+	for (NSString *bundleIdentifier in bundleIdentifiers) {
+		if (![_installed containsObject:bundleIdentifier] || _apps[bundleIdentifier] || !MenzenMayBeGameApp(bundleIdentifier)) continue;
+
+		[self check];
+		return;
+	}
+}
+
+- (void)watchForApp:(NSString *)bundleIdentifier {
+	if (![_installed containsObject:bundleIdentifier] || _apps[bundleIdentifier]) return;
+
+	_watched[bundleIdentifier] = @(MenzenWatchChecks);
+	if (_watching) return;
+
+	_watching = YES;
+	[self scheduleWatch];
+}
+
+- (void)scheduleWatch {
+	dispatch_after(MenzenTimeAfter(MenzenWatchInterval), dispatch_get_main_queue(), ^{
+		[self checkWatched];
+	});
+}
+
+- (void)checkWatched {
+	if (!_watched.count) {
+		_watching = NO;
+		return;
+	}
+
+	for (NSString *bundleIdentifier in _watched.allKeys) {
+		NSUInteger left = _watched[bundleIdentifier].unsignedIntegerValue - 1;
+		_watched[bundleIdentifier] = left ? @(left) : nil;
+	}
+
+	// Only the games can be requested from Settings, and the other lists would
+	// hold them up.
+	[self checkRevisionOf:@[MenzenGamesFile] completion:^{
+		[self scheduleWatch];
+	}];
+}
+
+- (void)checkRevisionOf:(NSArray<NSString *> *)files completion:(dispatch_block_t)completion {
+	[self fetchRevision:^(NSString *revision) {
+		if (revision) {
+			self->_revision = revision;
+			self->_revisionDate = NSDate.date;
+		}
+
+		if (revision && [revision isEqualToString:self->_checkedRevision]) {
+			self->_lastCheck = NSDate.date;
+			[self scheduleCheckAfter:MenzenCheckInterval];
+		} else {
+			[self checkFiles:files];
+		}
+
+		if (completion) completion();
+	}];
+}
+
+- (void)fetchRevision:(void (^)(NSString *revision))completion {
+	NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:MenzenRevisionURL]];
+	[request setValue:@"application/vnd.github.sha" forHTTPHeaderField:@"Accept"];
+
+	[[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+		NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)response : nil;
+		NSString *revision = http.statusCode == 200 ? MenzenRevision(data) : nil;
+
+		dispatch_async(dispatch_get_main_queue(), ^{
+			completion(revision);
+		});
+	}] resume];
 }
 
 - (void)check {
+	if (MenzenIsOlder(_revisionDate, MenzenRevisionAge)) [self checkFiles:MenzenCatalogFiles()];
+	else [self checkRevisionOf:MenzenCatalogFiles() completion:nil];
+}
+
+- (void)checkFiles:(NSArray<NSString *> *)files {
+	if (_checking) return;
+
+	_checking = YES;
 	_checkGeneration++;
 	_lastCheck = NSDate.date;
+	NSString *revision = MenzenIsOlder(_revisionDate, MenzenRevisionAge) ? nil : _revision;
 	dispatch_group_t group = dispatch_group_create();
 	__block BOOL changed = NO;
 	__block BOOL failed = NO;
 
-	for (NSString *file in MenzenCatalogFiles()) {
+	for (NSString *file in files) {
 		dispatch_group_enter(group);
-		[self download:file completion:^(BOOL saved, BOOL current) {
+		[self download:file from:revision ?: MenzenCatalogBranch completion:^(BOOL saved, BOOL current) {
 			changed |= saved;
 			failed |= !current;
 			dispatch_group_leave(group);
@@ -186,20 +323,32 @@ static void MenzenApplicationsChanged(CFNotificationCenterRef center, void *obse
 	}
 
 	dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+		self->_checking = NO;
+		self->_failed = failed;
+		if (revision && !failed) self->_checkedRevision = revision;
+
 		if (changed) [self read];
 		[self scheduleCheckAfter:failed ? MenzenRetryInterval : MenzenCheckInterval];
 	});
 }
 
-- (void)download:(NSString *)file completion:(void (^)(BOOL saved, BOOL current))completion {
-	NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[MenzenCatalogURL stringByAppendingString:file]]];
-	NSString *path = MenzenCachePath(file);
+- (void)download:(NSString *)file from:(NSString *)revision completion:(void (^)(BOOL saved, BOOL current))completion {
+	NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@%@/%@", MenzenCatalogURL, revision, file]]];
 	NSString *etag = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)MenzenETagKey(file), MenzenDaemonDomain));
 	// Without a copy on disk, a 304 would leave nothing to read.
-	if ([etag isKindOfClass:NSString.class] && [NSFileManager.defaultManager fileExistsAtPath:path]) [request setValue:etag forHTTPHeaderField:@"If-None-Match"];
+	if ([etag isKindOfClass:NSString.class] && [NSFileManager.defaultManager fileExistsAtPath:MenzenCachePath(file)]) [request setValue:etag forHTTPHeaderField:@"If-None-Match"];
 
-	// Downloaded to a file, which is all MenzenReadCatalog needs, rather than
-	// into memory.
+	[self download:file with:request completion:^(NSInteger status, BOOL saved, NSString *newETag) {
+		if (saved) [self setETag:newETag forFile:file];
+		completion(saved, saved || status == 304);
+	}];
+}
+
+// Downloaded to a file, which is all MenzenReadCatalog needs, rather than into
+// memory.
+- (void)download:(NSString *)file with:(NSURLRequest *)request completion:(void (^)(NSInteger status, BOOL saved, NSString *newETag))completion {
+	NSString *path = MenzenCachePath(file);
+
 	[[_session downloadTaskWithRequest:request completionHandler:^(NSURL *location, NSURLResponse *response, NSError *error) {
 		NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)response : nil;
 		BOOL saved = NO;
@@ -210,17 +359,15 @@ static void MenzenApplicationsChanged(CFNotificationCenterRef center, void *obse
 			saved = [NSFileManager.defaultManager moveItemAtPath:location.path toPath:path error:nil];
 		}
 
-		NSString *newETag = saved ? http.allHeaderFields[@"ETag"] : nil;
-		BOOL current = saved || http.statusCode == 304;
 		dispatch_async(dispatch_get_main_queue(), ^{
-			if (saved) {
-				CFPreferencesSetAppValue((__bridge CFStringRef)MenzenETagKey(file), (__bridge CFStringRef)newETag, MenzenDaemonDomain);
-				CFPreferencesAppSynchronize(MenzenDaemonDomain);
-			}
-
-			completion(saved, current);
+			completion(http.statusCode, saved, http.allHeaderFields[@"ETag"]);
 		});
 	}] resume];
+}
+
+- (void)setETag:(NSString *)etag forFile:(NSString *)file {
+	CFPreferencesSetAppValue((__bridge CFStringRef)MenzenETagKey(file), (__bridge CFStringRef)etag, MenzenDaemonDomain);
+	CFPreferencesAppSynchronize(MenzenDaemonDomain);
 }
 
 - (NSString *)iconURLForApp:(NSString *)bundleIdentifier {

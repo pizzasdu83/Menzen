@@ -11,3 +11,5 @@ FOUNDATION_EXPORT BOOL MenzenIsChatApp(NSString *bundleIdentifier);
 FOUNDATION_EXPORT BOOL MenzenIsBrowserApp(NSString *bundleIdentifier);
 FOUNDATION_EXPORT BOOL MenzenIsVideoApp(NSString *bundleIdentifier);
 FOUNDATION_EXPORT BOOL MenzenIsGameApp(NSString *bundleIdentifier);
+// Sideloaded apps have no genre, so any of them may be one.
+FOUNDATION_EXPORT BOOL MenzenMayBeGameApp(NSString *bundleIdentifier);

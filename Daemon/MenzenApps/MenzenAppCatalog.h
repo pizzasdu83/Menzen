@@ -10,8 +10,14 @@
 @property (nonatomic, copy) void (^changedHandler)(void);
 - (void)start;
 // Checks now unless it checked in the last few minutes: the settings pane
-// shows the games, and may be back from requesting an icon.
+// shows the games.
 - (void)checkIfStale;
+// The same for apps just opened or installed, when one that may be a game isn't
+// in the list.
+- (void)checkIfUnlisted:(NSArray<NSString *> *)bundleIdentifiers;
+// Checks every minute for a while, until the app the user is requesting is in
+// the list.
+- (void)watchForApp:(NSString *)bundleIdentifier;
 - (NSString *)iconURLForApp:(NSString *)bundleIdentifier;
 - (NSString *)storeURLForApp:(NSString *)bundleIdentifier;
 - (BOOL)isGame:(NSString *)bundleIdentifier;
